@@ -1,0 +1,23 @@
+<header class="header">
+  <div class="header-content">
+    <div class="header-left">
+      <h1 class="header-title">
+        <i class="fas fa-warehouse"></i>
+        {{ title }}
+      </h1>
+    </div>
+    
+    <div class="header-right">
+      <div class="header-info">
+        <span class="current-date">
+          <i class="fas fa-calendar-alt"></i>
+          {{ currentDate | date:'dd/MM/yyyy HH:mm' }}
+        </span>
+        <span class="user-info">
+          <i class="fas fa-user"></i>
+          Administrador
+        </span>
+      </div>
+    </div>
+  </div>
+</header>
