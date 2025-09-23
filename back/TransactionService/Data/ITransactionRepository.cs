@@ -75,6 +75,64 @@ namespace TransactionService.Data
         /// </summary>
         /// <returns>Número de registros afectados</returns>
         Task<int> SaveChangesAsync();
+
+        /// <summary>
+        /// Obtiene transacciones que requieren asignación de procesamiento basándose en fechas límite y prioridad.
+        /// </summary>
+        /// <param name="urgentOnly">Solo transacciones marcadas como urgentes</param>
+        /// <param name="dueDateThreshold">Días límite para considerar fechas cercanas</param>
+        /// <returns>Lista de transacciones que requieren atención</returns>
+        Task<IEnumerable<Transaction>> GetTransactionsRequiringAssignmentAsync(bool urgentOnly = false, int dueDateThreshold = 7);
+
+        /// <summary>
+        /// Obtiene transacciones ordenadas por relevancia y prioridad de procesamiento.
+        /// </summary>
+        /// <param name="minPriority">Prioridad mínima (1-10)</param>
+        /// <param name="maxResults">Número máximo de resultados</param>
+        /// <returns>Lista de transacciones ordenadas por relevancia</returns>
+        Task<IEnumerable<Transaction>> GetTransactionsByRelevanceAsync(int minPriority = 1, int maxResults = 50);
+
+        /// <summary>
+        /// Obtiene transacciones pendientes de asignación ordenadas por fechas límite.
+        /// </summary>
+        /// <returns>Lista de transacciones ordenadas por urgencia temporal</returns>
+        Task<IEnumerable<Transaction>> GetTransactionsPendingAssignmentAsync();
+
+        /// <summary>
+        /// Obtiene transacciones asignadas a un usuario específico con filtros de procesamiento.
+        /// </summary>
+        /// <param name="userId">ID del usuario</param>
+        /// <param name="processingStatus">Estado del procesamiento (opcional)</param>
+        /// <param name="includeCompleted">Incluir procesamiento completado</param>
+        /// <returns>Lista de transacciones asignadas al usuario</returns>
+        Task<IEnumerable<Transaction>> GetTransactionsAssignedToUserAsync(int userId, string? processingStatus = null, bool includeCompleted = false);
+
+        /// <summary>
+        /// Obtiene transacciones que requieren escalamiento basado en fechas vencidas.
+        /// </summary>
+        /// <returns>Lista de transacciones con fechas vencidas</returns>
+        Task<IEnumerable<Transaction>> GetOverdueTransactionsAsync();
+
+        /// <summary>
+        /// Obtiene estadísticas de procesamiento de transacciones.
+        /// </summary>
+        /// <returns>Estadísticas de procesamiento</returns>
+        Task<object> GetProcessingStatisticsAsync();
+
+        /// <summary>
+        /// Obtiene análisis de carga de trabajo por fechas.
+        /// </summary>
+        /// <param name="startDate">Fecha de inicio</param>
+        /// <param name="endDate">Fecha de fin</param>
+        /// <returns>Análisis de carga de trabajo</returns>
+        Task<object> GetWorkloadAnalysisAsync(DateTime startDate, DateTime endDate);
+
+        /// <summary>
+        /// Obtiene transacciones agrupadas por saturación de usuarios.
+        /// </summary>
+        /// <param name="maxWorkloadHours">Máximo de horas antes de considerar saturado</param>
+        /// <returns>Análisis de saturación de usuarios</returns>
+        Task<object> GetUserSaturationAnalysisAsync(decimal maxWorkloadHours = 40.0m);
     }
 
     /// <summary>

@@ -24,6 +24,8 @@ builder.Services.AddDbContext<ProductDbContext>(options =>
 // Registro de servicios
 builder.Services.AddScoped<IProductRepository, ProductRepository>();
 builder.Services.AddScoped<IProductService, ProductService.Services.ProductService>();
+builder.Services.AddScoped<IWorkAssignmentService, WorkAssignmentService>();
+builder.Services.AddScoped<IUserSaturationService, UserSaturationService>();
 
 // Configuración de CORS para permitir comunicación con el frontend
 builder.Services.AddCors(options =>

@@ -32,6 +32,7 @@ builder.Services.AddHttpClient<IProductService, ProductService>(client =>
 // Registro de servicios
 builder.Services.AddScoped<ITransactionRepository, TransactionRepository>();
 builder.Services.AddScoped<ITransactionService, TransactionService.Services.TransactionService>();
+builder.Services.AddScoped<IUserSaturationService, UserSaturationService>();
 
 // Configuración de CORS para permitir comunicación con el frontend
 builder.Services.AddCors(options =>

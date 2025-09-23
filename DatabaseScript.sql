@@ -638,7 +638,817 @@ END
 GO
 
 -- =============================================
+-- =============================================
+-- Procedimientos para evaluación de saturación de usuarios
+-- =============================================
+
+-- Procedimiento para evaluar saturación de un usuario específico
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[EvaluateUserSaturation]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[EvaluateUserSaturation];
+GO
+
+CREATE PROCEDURE [dbo].[EvaluateUserSaturation]
+    @UserId INT,
+    @MaxWorkloadHours DECIMAL(5,2) = 40.0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    DECLARE @CurrentWorkloadHours DECIMAL(5,2) = 0;
+    DECLARE @IsSaturated BIT = 0;
+    DECLARE @SaturationPercentage DECIMAL(5,2) = 0;
+    DECLARE @AvailableHours DECIMAL(5,2) = 0;
+    DECLARE @AssignedProductsCount INT = 0;
+    DECLARE @UrgentProductsCount INT = 0;
+    DECLARE @OverdueProductsCount INT = 0;
+    
+    -- Calcular carga de trabajo actual
+    SELECT @CurrentWorkloadHours = ISNULL(SUM([EstimatedWorkHours]), 0),
+           @AssignedProductsCount = COUNT(*),
+           @UrgentProductsCount = SUM(CASE WHEN [RequiresUrgentWork] = 1 THEN 1 ELSE 0 END),
+           @OverdueProductsCount = SUM(CASE 
+               WHEN [WorkDueDate] IS NOT NULL 
+                    AND [WorkDueDate] < GETUTCDATE() 
+                    AND [WorkStatus] NOT IN ('Completed', 'Cancelled') 
+               THEN 1 ELSE 0 END)
+    FROM [dbo].[Products]
+    WHERE [AssignedUserId] = @UserId 
+      AND [IsActive] = 1
+      AND [WorkStatus] NOT IN ('Completed', 'Cancelled');
+    
+    -- Calcular métricas
+    SET @IsSaturated = CASE WHEN @CurrentWorkloadHours >= @MaxWorkloadHours THEN 1 ELSE 0 END;
+    SET @SaturationPercentage = CASE WHEN @MaxWorkloadHours > 0 THEN (@CurrentWorkloadHours / @MaxWorkloadHours) * 100 ELSE 0 END;
+    SET @AvailableHours = CASE WHEN @MaxWorkloadHours > @CurrentWorkloadHours THEN @MaxWorkloadHours - @CurrentWorkloadHours ELSE 0 END;
+    
+    -- Retornar resultados
+    SELECT 
+        @UserId AS UserId,
+        @CurrentWorkloadHours AS CurrentWorkloadHours,
+        @MaxWorkloadHours AS MaxWorkloadHours,
+        @IsSaturated AS IsSaturated,
+        @SaturationPercentage AS SaturationPercentage,
+        @AvailableHours AS AvailableHours,
+        @AssignedProductsCount AS AssignedProductsCount,
+        @UrgentProductsCount AS UrgentProductsCount,
+        @OverdueProductsCount AS OverdueProductsCount,
+        CASE 
+            WHEN @SaturationPercentage >= 150 THEN 'Critical'
+            WHEN @SaturationPercentage >= 120 THEN 'High'
+            WHEN @SaturationPercentage >= 100 THEN 'Medium'
+            ELSE 'Low'
+        END AS SaturationLevel,
+        GETUTCDATE() AS EvaluationTimestamp;
+END
+GO
+
+-- Procedimiento para obtener usuarios saturados
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[GetSaturatedUsers]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[GetSaturatedUsers];
+GO
+
+CREATE PROCEDURE [dbo].[GetSaturatedUsers]
+    @MaxWorkloadHours DECIMAL(5,2) = 40.0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    WITH UserWorkloads AS (
+        SELECT 
+            [AssignedUserId] AS UserId,
+            ISNULL(SUM([EstimatedWorkHours]), 0) AS CurrentWorkloadHours,
+            COUNT(*) AS AssignedProductsCount,
+            SUM(CASE WHEN [RequiresUrgentWork] = 1 THEN 1 ELSE 0 END) AS UrgentProductsCount,
+            SUM(CASE 
+                WHEN [WorkDueDate] IS NOT NULL 
+                     AND [WorkDueDate] < GETUTCDATE() 
+                     AND [WorkStatus] NOT IN ('Completed', 'Cancelled') 
+                THEN 1 ELSE 0 END) AS OverdueProductsCount,
+            AVG(CAST([WorkPriority] AS DECIMAL(5,2))) AS AveragePriority,
+            MIN([WorkDueDate]) AS EarliestDueDate
+        FROM [dbo].[Products]
+        WHERE [AssignedUserId] IS NOT NULL
+          AND [IsActive] = 1
+          AND [WorkStatus] NOT IN ('Completed', 'Cancelled')
+        GROUP BY [AssignedUserId]
+    )
+    SELECT 
+        UserId,
+        CurrentWorkloadHours,
+        @MaxWorkloadHours AS MaxWorkloadHours,
+        (CurrentWorkloadHours / @MaxWorkloadHours) * 100 AS SaturationPercentage,
+        AssignedProductsCount,
+        UrgentProductsCount,
+        OverdueProductsCount,
+        ISNULL(AveragePriority, 5.0) AS AveragePriority,
+        EarliestDueDate,
+        CASE 
+            WHEN (CurrentWorkloadHours / @MaxWorkloadHours) * 100 >= 150 THEN 'Critical'
+            WHEN (CurrentWorkloadHours / @MaxWorkloadHours) * 100 >= 120 THEN 'High'
+            WHEN (CurrentWorkloadHours / @MaxWorkloadHours) * 100 >= 100 THEN 'Medium'
+            ELSE 'Low'
+        END AS SaturationLevel
+    FROM UserWorkloads
+    WHERE CurrentWorkloadHours >= @MaxWorkloadHours
+    ORDER BY CurrentWorkloadHours DESC;
+END
+GO
+
+-- Procedimiento para obtener usuarios disponibles
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[GetAvailableUsers]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[GetAvailableUsers];
+GO
+
+CREATE PROCEDURE [dbo].[GetAvailableUsers]
+    @MaxWorkloadHours DECIMAL(5,2) = 40.0,
+    @MinAvailableHours DECIMAL(5,2) = 1.0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    -- Simular usuarios activos (en un escenario real, esto vendría de una tabla de usuarios)
+    WITH AllUsers AS (
+        SELECT 1 AS UserId UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION
+        SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9 UNION SELECT 10
+    ),
+    UserWorkloads AS (
+        SELECT 
+            u.UserId,
+            ISNULL(SUM(p.[EstimatedWorkHours]), 0) AS CurrentWorkloadHours,
+            COUNT(p.Id) AS AssignedProductsCount,
+            MAX(p.[WorkAssignedDate]) AS LastAssignmentDate
+        FROM AllUsers u
+        LEFT JOIN [dbo].[Products] p ON u.UserId = p.[AssignedUserId] 
+                                     AND p.[IsActive] = 1 
+                                     AND p.[WorkStatus] NOT IN ('Completed', 'Cancelled')
+        GROUP BY u.UserId
+    )
+    SELECT 
+        UserId,
+        CurrentWorkloadHours,
+        @MaxWorkloadHours - CurrentWorkloadHours AS AvailableHours,
+        ((@MaxWorkloadHours - CurrentWorkloadHours) / @MaxWorkloadHours) * 100 AS AvailabilityPercentage,
+        AssignedProductsCount,
+        LastAssignmentDate,
+        CASE 
+            WHEN ((@MaxWorkloadHours - CurrentWorkloadHours) / @MaxWorkloadHours) * 100 >= 70 THEN 'High'
+            WHEN ((@MaxWorkloadHours - CurrentWorkloadHours) / @MaxWorkloadHours) * 100 >= 30 THEN 'Medium'
+            ELSE 'Low'
+        END AS AvailabilityLevel
+    FROM UserWorkloads
+    WHERE (@MaxWorkloadHours - CurrentWorkloadHours) >= @MinAvailableHours
+    ORDER BY AvailableHours DESC;
+END
+GO
+
+-- Procedimiento para estadísticas de saturación del sistema
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[GetSystemSaturationStats]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[GetSystemSaturationStats];
+GO
+
+CREATE PROCEDURE [dbo].[GetSystemSaturationStats]
+    @MaxWorkloadHours DECIMAL(5,2) = 40.0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    DECLARE @TotalActiveUsers INT;
+    DECLARE @SaturatedUsersCount INT;
+    DECLARE @TotalWorkloadHours DECIMAL(10,2);
+    DECLARE @TotalAssignedProducts INT;
+    DECLARE @TotalUrgentProducts INT;
+    DECLARE @TotalOverdueProducts INT;
+    DECLARE @AverageSystemSaturation DECIMAL(5,2);
+    DECLARE @SystemEfficiency DECIMAL(5,2);
+    
+    -- Calcular usuarios únicos con asignaciones
+    SELECT @TotalActiveUsers = COUNT(DISTINCT [AssignedUserId])
+    FROM [dbo].[Products]
+    WHERE [AssignedUserId] IS NOT NULL AND [IsActive] = 1;
+    
+    -- Calcular usuarios saturados
+    WITH UserWorkloads AS (
+        SELECT 
+            [AssignedUserId],
+            SUM([EstimatedWorkHours]) AS WorkloadHours
+        FROM [dbo].[Products]
+        WHERE [AssignedUserId] IS NOT NULL 
+          AND [IsActive] = 1 
+          AND [WorkStatus] NOT IN ('Completed', 'Cancelled')
+        GROUP BY [AssignedUserId]
+    )
+    SELECT @SaturatedUsersCount = COUNT(*),
+           @TotalWorkloadHours = SUM(ISNULL(WorkloadHours, 0)),
+           @AverageSystemSaturation = AVG((WorkloadHours / @MaxWorkloadHours) * 100)
+    FROM UserWorkloads
+    WHERE WorkloadHours >= @MaxWorkloadHours;
+    
+    -- Calcular totales de productos
+    SELECT @TotalAssignedProducts = COUNT(*)
+    FROM [dbo].[Products]
+    WHERE [AssignedUserId] IS NOT NULL AND [IsActive] = 1;
+    
+    SELECT @TotalUrgentProducts = COUNT(*)
+    FROM [dbo].[Products]
+    WHERE [RequiresUrgentWork] = 1 AND [IsActive] = 1;
+    
+    SELECT @TotalOverdueProducts = COUNT(*)
+    FROM [dbo].[Products]
+    WHERE [WorkDueDate] IS NOT NULL 
+      AND [WorkDueDate] < GETUTCDATE()
+      AND [WorkStatus] NOT IN ('Completed', 'Cancelled')
+      AND [IsActive] = 1;
+    
+    -- Calcular eficiencia del sistema
+    SET @SystemEfficiency = CASE 
+        WHEN @TotalActiveUsers > 0 
+        THEN (@TotalWorkloadHours / (@TotalActiveUsers * @MaxWorkloadHours)) * 100
+        ELSE 0 
+    END;
+    
+    -- Retornar estadísticas
+    SELECT 
+        ISNULL(@TotalActiveUsers, 0) AS TotalActiveUsers,
+        ISNULL(@SaturatedUsersCount, 0) AS SaturatedUsersCount,
+        @TotalActiveUsers - ISNULL(@SaturatedUsersCount, 0) AS AvailableUsersCount,
+        ISNULL(@AverageSystemSaturation, 0) AS AverageSystemSaturation,
+        ISNULL(@SystemEfficiency, 0) AS SystemEfficiency,
+        ISNULL(@TotalWorkloadHours, 0) AS TotalWorkloadHours,
+        @TotalActiveUsers * @MaxWorkloadHours AS TotalCapacityHours,
+        ISNULL(@TotalAssignedProducts, 0) AS TotalAssignedProducts,
+        ISNULL(@TotalUrgentProducts, 0) AS TotalUrgentProducts,
+        ISNULL(@TotalOverdueProducts, 0) AS TotalOverdueProducts,
+        CASE 
+            WHEN ISNULL(@SaturatedUsersCount, 0) = 0 AND ISNULL(@SystemEfficiency, 0) >= 80 THEN 'Excellent'
+            WHEN ISNULL(@SaturatedUsersCount, 0) <= @TotalActiveUsers * 0.2 AND ISNULL(@SystemEfficiency, 0) >= 70 THEN 'Good'
+            WHEN ISNULL(@SaturatedUsersCount, 0) <= @TotalActiveUsers * 0.4 AND ISNULL(@SystemEfficiency, 0) >= 60 THEN 'Warning'
+            ELSE 'Critical'
+        END AS OverallSystemHealth,
+        GETUTCDATE() AS EvaluationTimestamp;
+END
+GO
+
+-- =============================================
+-- Procedimientos para lógica de asignación y ordenamiento de ítems pendientes
+-- =============================================
+
+-- Procedimiento para obtener ítems pendientes ordenados inteligentemente
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[GetPendingItemsWithIntelligentOrdering]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[GetPendingItemsWithIntelligentOrdering];
+GO
+
+CREATE PROCEDURE [dbo].[GetPendingItemsWithIntelligentOrdering]
+    @ItemType NVARCHAR(20) = 'ALL', -- 'PRODUCTS', 'WORKITEMS', 'ALL'
+    @MaxResults INT = 50,
+    @PriorityThreshold INT = 5,
+    @UrgentOnly BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    -- Crear tabla temporal para combinar todos los ítems pendientes
+    CREATE TABLE #PendingItems (
+        ItemId INT,
+        ItemType NVARCHAR(20),
+        Title NVARCHAR(200),
+        Priority INT,
+        IsUrgent BIT,
+        DueDate DATETIME2,
+        EstimatedHours DECIMAL(5,2),
+        CreatedAt DATETIME2,
+        Category NVARCHAR(100),
+        Relevance INT,
+        AssignedUserId INT,
+        Status NVARCHAR(50),
+        -- Campos calculados para ordenamiento inteligente
+        UrgencyScore INT,
+        TimeScore INT,
+        RelevanceScore INT,
+        TotalScore INT
+    );
+    
+    -- Insertar productos pendientes
+    IF @ItemType IN ('PRODUCTS', 'ALL')
+    BEGIN
+        INSERT INTO #PendingItems (
+            ItemId, ItemType, Title, Priority, IsUrgent, DueDate, EstimatedHours, 
+            CreatedAt, Category, Relevance, AssignedUserId, Status
+        )
+        SELECT 
+            p.Id,
+            'PRODUCT',
+            p.Name,
+            p.WorkPriority,
+            p.RequiresUrgentWork,
+            p.WorkDueDate,
+            p.EstimatedWorkHours,
+            p.CreatedAt,
+            p.Category,
+            CASE 
+                WHEN p.WorkPriority >= 8 THEN 10
+                WHEN p.WorkPriority >= 6 THEN 7
+                WHEN p.WorkPriority >= 4 THEN 5
+                ELSE 3
+            END,
+            p.AssignedUserId,
+            ISNULL(p.WorkStatus, 'Pending')
+        FROM Products p
+        WHERE p.IsActive = 1
+          AND (p.AssignedUserId IS NULL OR p.WorkStatus IN ('Pending', 'Assigned'))
+          AND p.WorkPriority >= @PriorityThreshold
+          AND (@UrgentOnly = 0 OR p.RequiresUrgentWork = 1);
+    END
+    
+    -- Insertar work items pendientes
+    IF @ItemType IN ('WORKITEMS', 'ALL')
+    BEGIN
+        INSERT INTO #PendingItems (
+            ItemId, ItemType, Title, Priority, IsUrgent, DueDate, EstimatedHours, 
+            CreatedAt, Category, Relevance, AssignedUserId, Status
+        )
+        SELECT 
+            wi.Id,
+            'WORKITEM',
+            wi.Title,
+            CASE wi.Priority
+                WHEN 'High' THEN 8
+                WHEN 'Medium' THEN 5
+                WHEN 'Low' THEN 2
+                ELSE 5
+            END,
+            CASE WHEN wi.Priority = 'High' AND DATEDIFF(DAY, GETUTCDATE(), wi.DueDate) <= 2 THEN 1 ELSE 0 END,
+            wi.DueDate,
+            wi.EstimatedHours,
+            wi.CreatedAt,
+            wi.Category,
+            wi.Relevance,
+            wi.AssignedTo,
+            wi.Status
+        FROM WorkItems wi
+        WHERE wi.IsActive = 1
+          AND (wi.AssignedTo IS NULL OR wi.Status IN ('Pending', 'Assigned'))
+          AND wi.Relevance >= (@PriorityThreshold / 2)
+          AND (@UrgentOnly = 0 OR (wi.Priority = 'High' AND DATEDIFF(DAY, GETUTCDATE(), wi.DueDate) <= 2));
+    END
+    
+    -- Calcular scores para ordenamiento inteligente
+    UPDATE #PendingItems
+    SET UrgencyScore = CASE 
+                        WHEN IsUrgent = 1 THEN 100
+                        WHEN Priority >= 8 THEN 80
+                        WHEN Priority >= 6 THEN 60
+                        WHEN Priority >= 4 THEN 40
+                        ELSE 20
+                      END,
+        TimeScore = CASE 
+                     WHEN DueDate IS NULL THEN 10
+                     WHEN DueDate < GETUTCDATE() THEN 100 -- Vencido
+                     WHEN DATEDIFF(DAY, GETUTCDATE(), DueDate) <= 1 THEN 90 -- Vence mañana
+                     WHEN DATEDIFF(DAY, GETUTCDATE(), DueDate) <= 3 THEN 70 -- Vence en 3 días
+                     WHEN DATEDIFF(DAY, GETUTCDATE(), DueDate) <= 7 THEN 50 -- Vence en una semana
+                     ELSE 20
+                   END,
+        RelevanceScore = Relevance * 10;
+    
+    -- Calcular score total ponderado
+    UPDATE #PendingItems
+    SET TotalScore = (UrgencyScore * 0.4) + (TimeScore * 0.35) + (RelevanceScore * 0.25);
+    
+    -- Retornar ítems ordenados inteligentemente
+    SELECT TOP (@MaxResults)
+        ItemId,
+        ItemType,
+        Title,
+        Priority,
+        IsUrgent,
+        DueDate,
+        EstimatedHours,
+        CreatedAt,
+        Category,
+        Relevance,
+        AssignedUserId,
+        Status,
+        UrgencyScore,
+        TimeScore,
+        RelevanceScore,
+        TotalScore,
+        -- Información adicional para decisiones de asignación
+        CASE 
+            WHEN DueDate IS NOT NULL AND DueDate < GETUTCDATE() THEN 'OVERDUE'
+            WHEN DueDate IS NOT NULL AND DATEDIFF(DAY, GETUTCDATE(), DueDate) <= 1 THEN 'CRITICAL'
+            WHEN IsUrgent = 1 AND Priority >= 8 THEN 'HIGH_PRIORITY'
+            WHEN Priority >= 6 THEN 'MEDIUM_PRIORITY'
+            ELSE 'NORMAL'
+        END AS AssignmentCategory,
+        CASE 
+            WHEN TotalScore >= 90 THEN 'Immediate'
+            WHEN TotalScore >= 70 THEN 'High'
+            WHEN TotalScore >= 50 THEN 'Medium'
+            WHEN TotalScore >= 30 THEN 'Low'
+            ELSE 'Deferred'
+        END AS RecommendedPriority
+    FROM #PendingItems
+    ORDER BY TotalScore DESC, DueDate ASC, CreatedAt ASC;
+    
+    DROP TABLE #PendingItems;
+END
+GO
+
+-- Procedimiento para asignación inteligente de ítems
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[AssignItemIntelligently]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[AssignItemIntelligently];
+GO
+
+CREATE PROCEDURE [dbo].[AssignItemIntelligently]
+    @ItemId INT,
+    @ItemType NVARCHAR(20), -- 'PRODUCT' o 'WORKITEM'
+    @AssignedTo INT,
+    @AssignedBy INT,
+    @DueDate DATETIME2 = NULL,
+    @Notes NVARCHAR(1000) = NULL,
+    @MaxWorkloadHours DECIMAL(5,2) = 40.0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    DECLARE @Result NVARCHAR(50) = 'Success';
+    DECLARE @Message NVARCHAR(1000) = '';
+    DECLARE @UserCurrentWorkload DECIMAL(5,2) = 0;
+    DECLARE @ItemEstimatedHours DECIMAL(5,2) = 0;
+    DECLARE @UserSaturationAfterAssignment DECIMAL(5,2) = 0;
+    
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        
+        -- Verificar carga actual del usuario
+        SELECT @UserCurrentWorkload = ISNULL(SUM([EstimatedWorkHours]), 0)
+        FROM [dbo].[Products]
+        WHERE [AssignedUserId] = @AssignedTo 
+          AND [IsActive] = 1 
+          AND [WorkStatus] NOT IN ('Completed', 'Cancelled');
+        
+        -- Agregar horas de WorkItems si existen
+        SELECT @UserCurrentWorkload = @UserCurrentWorkload + ISNULL(SUM([EstimatedHours]), 0)
+        FROM [dbo].[WorkItems]
+        WHERE [AssignedTo] = @AssignedTo 
+          AND [IsActive] = 1 
+          AND [Status] NOT IN ('Completed', 'Cancelled');
+        
+        -- Obtener horas estimadas del ítem a asignar
+        IF @ItemType = 'PRODUCT'
+        BEGIN
+            SELECT @ItemEstimatedHours = ISNULL([EstimatedWorkHours], 0)
+            FROM [dbo].[Products]
+            WHERE [Id] = @ItemId AND [IsActive] = 1;
+        END
+        ELSE IF @ItemType = 'WORKITEM'
+        BEGIN
+            SELECT @ItemEstimatedHours = ISNULL([EstimatedHours], 0)
+            FROM [dbo].[WorkItems]
+            WHERE [Id] = @ItemId AND [IsActive] = 1;
+        END
+        
+        -- Calcular saturación después de la asignación
+        SET @UserSaturationAfterAssignment = ((@UserCurrentWorkload + @ItemEstimatedHours) / @MaxWorkloadHours) * 100;
+        
+        -- Verificar si la asignación es segura
+        IF @UserSaturationAfterAssignment > 120 -- Más del 120% es crítico
+        BEGIN
+            SET @Result = 'Warning';
+            SET @Message = 'Asignación resultará en sobrecarga crítica del usuario (>' + CAST(@UserSaturationAfterAssignment AS NVARCHAR(10)) + '%). Considere redistribuir trabajo existente.';
+        END
+        ELSE IF @UserSaturationAfterAssignment > 100
+        BEGIN
+            SET @Result = 'Caution';
+            SET @Message = 'Asignación resultará en saturación del usuario (' + CAST(@UserSaturationAfterAssignment AS NVARCHAR(10)) + '%). Monitorear de cerca.';
+        END
+        
+        -- Proceder con la asignación
+        IF @ItemType = 'PRODUCT'
+        BEGIN
+            UPDATE [dbo].[Products]
+            SET [AssignedUserId] = @AssignedTo,
+                [WorkAssignedDate] = GETUTCDATE(),
+                [WorkDueDate] = @DueDate,
+                [WorkStatus] = 'Assigned',
+                [UpdatedAt] = GETUTCDATE()
+            WHERE [Id] = @ItemId AND [IsActive] = 1;
+            
+            SET @Message = @Message + ' Producto asignado exitosamente.';
+        END
+        ELSE IF @ItemType = 'WORKITEM'
+        BEGIN
+            UPDATE [dbo].[WorkItems]
+            SET [AssignedTo] = @AssignedTo,
+                [DueDate] = @DueDate,
+                [Status] = 'Assigned',
+                [UpdatedAt] = GETUTCDATE()
+            WHERE [Id] = @ItemId AND [IsActive] = 1;
+            
+            -- Crear registro en WorkAssignments
+            INSERT INTO [dbo].[WorkAssignments] ([WorkItemId], [AssignedTo], [AssignedBy], [DueDate], [Notes])
+            VALUES (@ItemId, @AssignedTo, @AssignedBy, @DueDate, @Notes);
+            
+            -- Registrar en historial
+            INSERT INTO [dbo].[WorkItemHistory] ([WorkItemId], [ChangedBy], [ChangeType], [NewValue], [Notes])
+            VALUES (@ItemId, @AssignedBy, 'Assigned', CAST(@AssignedTo AS NVARCHAR(50)), @Notes);
+            
+            SET @Message = @Message + ' Work item asignado exitosamente.';
+        END
+        
+        COMMIT TRANSACTION;
+        
+        -- Retornar resultado con información de saturación
+        SELECT 
+            @Result AS Result,
+            @Message AS Message,
+            @ItemId AS ItemId,
+            @ItemType AS ItemType,
+            @AssignedTo AS AssignedTo,
+            @UserCurrentWorkload AS PreviousWorkloadHours,
+            @UserCurrentWorkload + @ItemEstimatedHours AS NewWorkloadHours,
+            @UserSaturationAfterAssignment AS SaturationPercentage,
+            CASE 
+                WHEN @UserSaturationAfterAssignment >= 120 THEN 'Critical'
+                WHEN @UserSaturationAfterAssignment >= 100 THEN 'High'
+                WHEN @UserSaturationAfterAssignment >= 80 THEN 'Medium'
+                ELSE 'Normal'
+            END AS SaturationLevel,
+            GETUTCDATE() AS AssignmentTimestamp;
+            
+    END TRY
+    BEGIN CATCH
+        ROLLBACK TRANSACTION;
+        
+        SELECT 
+            'Error' AS Result,
+            ERROR_MESSAGE() AS Message,
+            @ItemId AS ItemId,
+            @ItemType AS ItemType,
+            NULL AS AssignedTo,
+            NULL AS PreviousWorkloadHours,
+            NULL AS NewWorkloadHours,
+            NULL AS SaturationPercentage,
+            NULL AS SaturationLevel,
+            GETUTCDATE() AS AssignmentTimestamp;
+    END CATCH
+END
+GO
+
+-- =============================================
 -- Mensaje de finalización
+-- =============================================
+-- Procedimientos para identificar ítems próximos a vencer y estrategia de carga
+-- =============================================
+
+-- Procedimiento para identificar ítems próximos a vencer
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[IdentifyNearDueItems]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[IdentifyNearDueItems];
+GO
+
+CREATE PROCEDURE [dbo].[IdentifyNearDueItems]
+    @DaysThreshold INT = 3,
+    @ItemType NVARCHAR(20) = 'ALL', -- 'PRODUCTS', 'WORKITEMS', 'ALL'
+    @IncludeAssigned BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    DECLARE @ThresholdDate DATETIME2 = DATEADD(DAY, @DaysThreshold, GETUTCDATE());
+    
+    -- Crear tabla temporal para resultados
+    CREATE TABLE #NearDueItems (
+        ItemId INT,
+        ItemType NVARCHAR(20),
+        Title NVARCHAR(200),
+        DueDate DATETIME2,
+        DaysUntilDue INT,
+        Priority INT,
+        IsUrgent BIT,
+        EstimatedHours DECIMAL(5,2),
+        AssignedUserId INT,
+        Status NVARCHAR(50),
+        Category NVARCHAR(100),
+        CriticalityLevel NVARCHAR(20)
+    );
+    
+    -- Identificar productos próximos a vencer
+    IF @ItemType IN ('PRODUCTS', 'ALL')
+    BEGIN
+        INSERT INTO #NearDueItems (
+            ItemId, ItemType, Title, DueDate, DaysUntilDue, Priority, IsUrgent, 
+            EstimatedHours, AssignedUserId, Status, Category, CriticalityLevel
+        )
+        SELECT 
+            p.Id,
+            'PRODUCT',
+            p.Name,
+            p.WorkDueDate,
+            DATEDIFF(DAY, GETUTCDATE(), p.WorkDueDate),
+            p.WorkPriority,
+            p.RequiresUrgentWork,
+            p.EstimatedWorkHours,
+            p.AssignedUserId,
+            ISNULL(p.WorkStatus, 'Pending'),
+            p.Category,
+            CASE 
+                WHEN DATEDIFF(DAY, GETUTCDATE(), p.WorkDueDate) <= 1 THEN 'CRITICAL'
+                WHEN DATEDIFF(DAY, GETUTCDATE(), p.WorkDueDate) <= 2 THEN 'HIGH'
+                ELSE 'MEDIUM'
+            END
+        FROM Products p
+        WHERE p.IsActive = 1
+          AND p.WorkDueDate IS NOT NULL
+          AND p.WorkDueDate >= GETUTCDATE()
+          AND p.WorkDueDate <= @ThresholdDate
+          AND p.WorkStatus NOT IN ('Completed', 'Cancelled')
+          AND (@IncludeAssigned = 1 OR p.AssignedUserId IS NULL);
+    END
+    
+    -- Identificar work items próximos a vencer
+    IF @ItemType IN ('WORKITEMS', 'ALL')
+    BEGIN
+        INSERT INTO #NearDueItems (
+            ItemId, ItemType, Title, DueDate, DaysUntilDue, Priority, IsUrgent, 
+            EstimatedHours, AssignedUserId, Status, Category, CriticalityLevel
+        )
+        SELECT 
+            wi.Id,
+            'WORKITEM',
+            wi.Title,
+            wi.DueDate,
+            DATEDIFF(DAY, GETUTCDATE(), wi.DueDate),
+            CASE wi.Priority
+                WHEN 'High' THEN 8
+                WHEN 'Medium' THEN 5
+                WHEN 'Low' THEN 2
+                ELSE 5
+            END,
+            CASE WHEN wi.Priority = 'High' THEN 1 ELSE 0 END,
+            wi.EstimatedHours,
+            wi.AssignedTo,
+            wi.Status,
+            wi.Category,
+            CASE 
+                WHEN DATEDIFF(DAY, GETUTCDATE(), wi.DueDate) <= 1 THEN 'CRITICAL'
+                WHEN DATEDIFF(DAY, GETUTCDATE(), wi.DueDate) <= 2 THEN 'HIGH'
+                ELSE 'MEDIUM'
+            END
+        FROM WorkItems wi
+        WHERE wi.IsActive = 1
+          AND wi.DueDate IS NOT NULL
+          AND wi.DueDate >= GETUTCDATE()
+          AND wi.DueDate <= @ThresholdDate
+          AND wi.Status NOT IN ('Completed', 'Cancelled')
+          AND (@IncludeAssigned = 1 OR wi.AssignedTo IS NULL);
+    END
+    
+    -- Retornar resultados ordenados por criticidad y fecha
+    SELECT 
+        ItemId,
+        ItemType,
+        Title,
+        DueDate,
+        DaysUntilDue,
+        Priority,
+        IsUrgent,
+        EstimatedHours,
+        AssignedUserId,
+        Status,
+        Category,
+        CriticalityLevel,
+        CASE 
+            WHEN DaysUntilDue <= 0 THEN 'OVERDUE'
+            WHEN DaysUntilDue <= 1 THEN 'DUE_TODAY_TOMORROW'
+            WHEN DaysUntilDue <= 2 THEN 'DUE_VERY_SOON'
+            ELSE 'DUE_SOON'
+        END AS UrgencyCategory
+    FROM #NearDueItems
+    ORDER BY DaysUntilDue ASC, Priority DESC, IsUrgent DESC;
+    
+    DROP TABLE #NearDueItems;
+END
+GO
+
+-- Procedimiento para evaluar carga de trabajo de usuarios
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[EvaluateUserWorkloadDistribution]') AND type in (N'P'))
+    DROP PROCEDURE [dbo].[EvaluateUserWorkloadDistribution];
+GO
+
+CREATE PROCEDURE [dbo].[EvaluateUserWorkloadDistribution]
+    @MaxWorkloadHours DECIMAL(5,2) = 40.0,
+    @LowWorkloadThreshold DECIMAL(5,2) = 0.8 -- 80% de capacidad
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    -- Simular usuarios activos (en un sistema real, esto vendría de una tabla de usuarios)
+    WITH AllUsers AS (
+        SELECT 1 AS UserId, 'Usuario 1' AS UserName UNION ALL
+        SELECT 2, 'Usuario 2' UNION ALL
+        SELECT 3, 'Usuario 3' UNION ALL
+        SELECT 4, 'Usuario 4' UNION ALL
+        SELECT 5, 'Usuario 5' UNION ALL
+        SELECT 6, 'Usuario 6' UNION ALL
+        SELECT 7, 'Usuario 7' UNION ALL
+        SELECT 8, 'Usuario 8' UNION ALL
+        SELECT 9, 'Usuario 9' UNION ALL
+        SELECT 10, 'Usuario 10'
+    ),
+    UserProductWorkload AS (
+        SELECT 
+            u.UserId,
+            u.UserName,
+            ISNULL(SUM(p.EstimatedWorkHours), 0) AS ProductWorkloadHours,
+            COUNT(p.Id) AS AssignedProductsCount,
+            SUM(CASE WHEN p.RequiresUrgentWork = 1 THEN 1 ELSE 0 END) AS UrgentProductsCount,
+            SUM(CASE 
+                WHEN p.WorkDueDate IS NOT NULL 
+                     AND p.WorkDueDate <= DATEADD(DAY, 3, GETUTCDATE())
+                     AND p.WorkDueDate >= GETUTCDATE()
+                THEN 1 ELSE 0 END) AS NearDueProductsCount
+        FROM AllUsers u
+        LEFT JOIN Products p ON u.UserId = p.AssignedUserId 
+                             AND p.IsActive = 1 
+                             AND p.WorkStatus NOT IN ('Completed', 'Cancelled')
+        GROUP BY u.UserId, u.UserName
+    ),
+    UserWorkItemWorkload AS (
+        SELECT 
+            u.UserId,
+            ISNULL(SUM(wi.EstimatedHours), 0) AS WorkItemWorkloadHours,
+            COUNT(wi.Id) AS AssignedWorkItemsCount,
+            SUM(CASE WHEN wi.Priority = 'High' THEN 1 ELSE 0 END) AS HighPriorityWorkItemsCount,
+            SUM(CASE 
+                WHEN wi.DueDate IS NOT NULL 
+                     AND wi.DueDate <= DATEADD(DAY, 3, GETUTCDATE())
+                     AND wi.DueDate >= GETUTCDATE()
+                THEN 1 ELSE 0 END) AS NearDueWorkItemsCount
+        FROM AllUsers u
+        LEFT JOIN WorkItems wi ON u.UserId = wi.AssignedTo 
+                               AND wi.IsActive = 1 
+                               AND wi.Status NOT IN ('Completed', 'Cancelled')
+        GROUP BY u.UserId
+    ),
+    CombinedWorkload AS (
+        SELECT 
+            p.UserId,
+            p.UserName,
+            p.ProductWorkloadHours,
+            w.WorkItemWorkloadHours,
+            (p.ProductWorkloadHours + w.WorkItemWorkloadHours) AS TotalWorkloadHours,
+            p.AssignedProductsCount,
+            w.AssignedWorkItemsCount,
+            (p.AssignedProductsCount + w.AssignedWorkItemsCount) AS TotalAssignedItems,
+            p.UrgentProductsCount,
+            w.HighPriorityWorkItemsCount,
+            p.NearDueProductsCount,
+            w.NearDueWorkItemsCount,
+            (p.NearDueProductsCount + w.NearDueWorkItemsCount) AS TotalNearDueItems
+        FROM UserProductWorkload p
+        LEFT JOIN UserWorkItemWorkload w ON p.UserId = w.UserId
+    )
+    SELECT 
+        UserId,
+        UserName,
+        TotalWorkloadHours,
+        @MaxWorkloadHours AS MaxCapacityHours,
+        (@MaxWorkloadHours - TotalWorkloadHours) AS AvailableCapacityHours,
+        (TotalWorkloadHours / @MaxWorkloadHours) * 100 AS WorkloadPercentage,
+        TotalAssignedItems,
+        UrgentProductsCount,
+        HighPriorityWorkItemsCount,
+        TotalNearDueItems,
+        CASE 
+            WHEN (TotalWorkloadHours / @MaxWorkloadHours) <= @LowWorkloadThreshold THEN 'LOW_WORKLOAD'
+            WHEN (TotalWorkloadHours / @MaxWorkloadHours) <= 1.0 THEN 'NORMAL_WORKLOAD'
+            WHEN (TotalWorkloadHours / @MaxWorkloadHours) <= 1.2 THEN 'HIGH_WORKLOAD'
+            ELSE 'OVERLOADED'
+        END AS WorkloadCategory,
+        CASE 
+            WHEN TotalNearDueItems > 3 THEN 'HIGH_PRESSURE'
+            WHEN TotalNearDueItems > 1 THEN 'MEDIUM_PRESSURE'
+            WHEN TotalNearDueItems > 0 THEN 'LOW_PRESSURE'
+            ELSE 'NO_PRESSURE'
+        END AS TimePressureLevel,
+        CASE 
+            WHEN (TotalWorkloadHours / @MaxWorkloadHours) <= @LowWorkloadThreshold 
+                 AND TotalNearDueItems <= 1 
+            THEN 'AVAILABLE_FOR_ASSIGNMENT'
+            WHEN (TotalWorkloadHours / @MaxWorkloadHours) <= 1.0 
+                 AND TotalNearDueItems <= 2 
+            THEN 'LIMITED_AVAILABILITY'
+            ELSE 'NOT_AVAILABLE'
+        END AS AssignmentRecommendation,
+        ProductWorkloadHours,
+        WorkItemWorkloadHours,
+        AssignedProductsCount,
+        AssignedWorkItemsCount
+    FROM CombinedWorkload
+    ORDER BY WorkloadPercentage ASC, TotalNearDueItems ASC;
+END
+GO
+
 -- =============================================
 PRINT 'Base de datos InventoryManagementDb creada exitosamente.';
 PRINT 'Tablas: Users, Products, Transactions, WorkItems, WorkAssignments, WorkItemHistory';
@@ -646,4 +1456,8 @@ PRINT 'Índices y constraints aplicados.';
 PRINT 'Datos de prueba insertados.';
 PRINT 'Stored procedures creados.';
 PRINT 'Sistema de asignación de trabajo implementado con manejo de fechas y relevancia.';
+PRINT 'Procedimientos de evaluación de saturación de usuarios implementados.';
+PRINT 'Lógica de asignación y ordenamiento inteligente de ítems pendientes implementada.';
+PRINT 'Gestión de listas de ítems pendientes después de asignación implementada.';
+PRINT 'Procedimientos para identificar ítems próximos a vencer y estrategia de carga implementados.';
 GO
